@@ -16,14 +16,21 @@ frontend/out/
 *.db
 *.sqlite
 *.sqlite3
+uploads/
 backend/uploads/
 
 # Environment & secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
-# OS & IDE
+# Vercel
+.vercel/
+backend/.vercel/
+
+# OS, IDE & test artifacts
 .DS_Store
 .pytest_cache/
+.coverage
+htmlcov/
 *.log
