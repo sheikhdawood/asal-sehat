@@ -4,13 +4,22 @@ from pydantic_settings import BaseSettings
 
 IS_VERCEL = bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV"))
 
+def _normalize_database_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql://", 1)
+    if IS_VERCEL and url.startswith("sqlite:") and not url.startswith("sqlite:////tmp/"):
+        return "sqlite:////tmp/asal_sehat.db"
+    return url
+
+def _normalize_upload_dir(path: str) -> str:
+    if IS_VERCEL and not (path == "/tmp" or path.startswith("/tmp/")):
+        return "/tmp/uploads"
+    return path
+
 def _default_database_url() -> str:
     env_url = os.getenv("DATABASE_URL")
     if env_url:
-        # Normalize legacy postgres:// scheme for SQLAlchemy 2.x
-        if env_url.startswith("postgres://"):
-            return env_url.replace("postgres://", "postgresql://", 1)
-        return env_url
+        return _normalize_database_url(env_url)
     if IS_VERCEL:
         return "sqlite:////tmp/asal_sehat.db"
     return f"sqlite:///{os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'asal_sehat.db'))}"
@@ -18,7 +27,7 @@ def _default_database_url() -> str:
 def _default_upload_dir() -> str:
     env_dir = os.getenv("UPLOAD_DIR")
     if env_dir:
-        return env_dir
+        return _normalize_upload_dir(env_dir)
     if IS_VERCEL:
         return "/tmp/uploads"
     return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "uploads"))
@@ -61,4 +70,6 @@ class Settings(BaseSettings):
         env_file = ".env"
 
 settings = Settings()
+settings.DATABASE_URL = _normalize_database_url(settings.DATABASE_URL)
+settings.UPLOAD_DIR = _normalize_upload_dir(settings.UPLOAD_DIR)
 
