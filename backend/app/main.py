@@ -25,6 +25,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.BACKEND_CORS_ORIGINS,
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -45,6 +46,16 @@ app.include_router(consents.router, prefix=settings.API_V1_STR)
 app.include_router(labs.router, prefix=settings.API_V1_STR)
 app.include_router(admin.router, prefix=settings.API_V1_STR)
 
+@app.get("/")
+def root():
+    return {
+        "status": "ok",
+        "system": settings.PROJECT_NAME,
+        "version": settings.VERSION,
+        "docs": f"{settings.API_V1_STR}/docs",
+        "health": "/health"
+    }
+
 @app.get("/health")
 def health_check():
     return {
@@ -54,8 +65,14 @@ def health_check():
         "region": "Srinagar, J&K"
     }
 
-@app.on_event("startup")
-def on_startup():
+def _ensure_seeded():
     from app.seed_data import seed_database
     seed_database()
+
+# Seed immediately on import for serverless cold starts and test clients
+_ensure_seeded()
+
+@app.on_event("startup")
+def on_startup():
+    _ensure_seeded()
 

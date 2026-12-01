@@ -1,6 +1,27 @@
 import os
-from typing import List, Optional
+from typing import List
 from pydantic_settings import BaseSettings
+
+IS_VERCEL = bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV"))
+
+def _default_database_url() -> str:
+    env_url = os.getenv("DATABASE_URL")
+    if env_url:
+        # Normalize legacy postgres:// scheme for SQLAlchemy 2.x
+        if env_url.startswith("postgres://"):
+            return env_url.replace("postgres://", "postgresql://", 1)
+        return env_url
+    if IS_VERCEL:
+        return "sqlite:////tmp/asal_sehat.db"
+    return f"sqlite:///{os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'asal_sehat.db'))}"
+
+def _default_upload_dir() -> str:
+    env_dir = os.getenv("UPLOAD_DIR")
+    if env_dir:
+        return env_dir
+    if IS_VERCEL:
+        return "/tmp/uploads"
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "uploads"))
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "ASAL SEHAT Healthcare Ecosystem"
@@ -14,10 +35,7 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     
     # Database
-    DATABASE_URL: str = os.getenv(
-        "DATABASE_URL", 
-        f"sqlite:///{os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'asal_sehat.db'))}"
-    )
+    DATABASE_URL: str = _default_database_url()
     
     # CORS
     BACKEND_CORS_ORIGINS: List[str] = [
@@ -26,15 +44,13 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3000",
         "http://127.0.0.1:3001",
         "https://asalsehat.in",
-        "https://www.asalsehat.in"
+        "https://www.asalsehat.in",
+        "https://asal-sehat.vercel.app"
     ]
     
     # Storage
     STORAGE_TYPE: str = os.getenv("STORAGE_TYPE", "local") # local or s3
-    UPLOAD_DIR: str = os.getenv(
-        "UPLOAD_DIR", 
-        os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "uploads"))
-    )
+    UPLOAD_DIR: str = _default_upload_dir()
     
     # SMS & Notifications
     SMS_PROVIDER: str = os.getenv("SMS_PROVIDER", "mock_dlt") # mock_dlt, twilio, gupshup
