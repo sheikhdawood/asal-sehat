@@ -1,0 +1,33 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: asal_sehat_backend
+    restart: always
+    environment:
+      - DATABASE_URL=sqlite:///./asal_sehat.db
+      - SECRET_KEY=asal-sehat-super-secure-production-secret-key-32chars-min!
+      - STORAGE_TYPE=local
+      - SMS_PROVIDER=mock_dlt
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend/uploads:/app/uploads
+      - ./backend/asal_sehat.db:/app/asal_sehat.db
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: asal_sehat_frontend
+    restart: always
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+
