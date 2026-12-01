@@ -1,0 +1,44 @@
+name: Deploy Backend to Vercel
+
+on:
+  push:
+    branches:
+      - rashiq
+      - main
+
+env:
+  VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+  VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+  VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Vercel secrets
+        run: |
+          if [ -z "$VERCEL_TOKEN" ] || [ -z "$VERCEL_ORG_ID" ] || [ -z "$VERCEL_PROJECT_ID" ]; then
+            echo "Missing VERCEL_TOKEN, VERCEL_ORG_ID, or VERCEL_PROJECT_ID repository secret."
+            exit 1
+          fi
+
+      - name: Install Vercel CLI
+        run: npm install -g vercel@68.0.0
+
+      - name: Pull Vercel Environment (Production)
+        if: github.ref == 'refs/heads/main'
+        run: vercel pull --yes --environment=production
+
+      - name: Deploy to Production (main)
+        if: github.ref == 'refs/heads/main'
+        run: vercel deploy --prod --yes
+
+      - name: Pull Vercel Environment (Preview)
+        if: github.ref != 'refs/heads/main'
+        run: vercel pull --yes --environment=preview
+
+      - name: Deploy Preview (rashiq)
+        if: github.ref != 'refs/heads/main'
+        run: vercel deploy --yes
