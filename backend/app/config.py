@@ -34,10 +34,12 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
     ALGORITHM: str = "HS256"
 
-    # Database (PostgreSQL)
-    DATABASE_URL: str = os.getenv(
-        "DATABASE_URL",
-        "postgresql://asalsehat:asalsehat_pass@localhost:5432/asalsehat_db"
+    # Database (PostgreSQL - supports DATABASE_URL as well as Vercel Postgres POSTGRES_URL)
+    DATABASE_URL: str = (
+        os.getenv("DATABASE_URL")
+        or os.getenv("POSTGRES_URL")
+        or os.getenv("POSTGRES_URL_NON_POOLING")
+        or "postgresql://asalsehat:asalsehat_pass@localhost:5432/asalsehat_db"
     )
 
     @field_validator("DATABASE_URL", mode="before")
