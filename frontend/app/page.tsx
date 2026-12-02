@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { API_BASE_URL } from "@/lib/api";
 import { Sidebar, type RoleKey } from "@/components/Sidebar";
 import { Navbar, type RoleProfile } from "@/components/Navbar";
 import { ClinicDashboard } from "@/components/ClinicDashboard";
@@ -157,7 +158,7 @@ export default function Home() {
                       Digitally Finalized
                     </span>
                     <a
-                      href="http://127.0.0.1:8000/api/v1/clinical/prescriptions/RX-KHO-2026-000101/pdf"
+                      href={`${API_BASE_URL}/clinical/prescriptions/RX-KHO-2026-000101/pdf`}
                       target="_blank"
                       rel="noreferrer"
                       className="px-3 py-1.5 bg-brand-600 text-white text-xs font-semibold rounded-lg hover:bg-brand-700"

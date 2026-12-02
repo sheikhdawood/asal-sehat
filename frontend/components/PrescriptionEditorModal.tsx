@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { API_BASE_URL } from "@/lib/api";
 import {
   X,
   Search,
@@ -466,7 +467,7 @@ export function PrescriptionEditorModal({
                 </div>
                 <div className="flex items-center gap-2">
                   <a
-                    href="http://127.0.0.1:8000/api/v1/clinical/prescriptions/RX-KHO-2026-000101/pdf"
+                    href={`${API_BASE_URL}/clinical/prescriptions/RX-KHO-2026-000101/pdf`}
                     target="_blank"
                     rel="noreferrer"
                     className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-semibold shadow-xs transition flex items-center gap-1.5"

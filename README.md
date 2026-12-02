@@ -38,7 +38,7 @@ flowchart TD
     end
 
     subgraph Storage["Data & Object Store"]
-        DB[("PostgreSQL / SQLite")]
+        DB[("PostgreSQL")]
         PDFStore[("ReportLab A4 Prescriptions & Invoices")]
     end
 

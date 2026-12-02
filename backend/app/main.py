@@ -4,14 +4,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
-from app.database import engine, Base
 from app.api.v1 import (
     auth, clinics, patients, appointments,
     clinical, billing, consents, labs, admin
 )
-
-# Initialize database schemas
-Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -21,7 +17,7 @@ app = FastAPI(
     docs_url=f"{settings.API_V1_STR}/docs"
 )
 
-# Configure CORS
+# Configure CORS (supports local, custom domains, and all *.vercel.app deployments)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.BACKEND_CORS_ORIGINS,
@@ -69,10 +65,6 @@ def _ensure_seeded():
     from app.seed_data import seed_database
     seed_database()
 
-# Seed immediately on import for serverless cold starts and test clients
-_ensure_seeded()
-
 @app.on_event("startup")
 def on_startup():
     _ensure_seeded()
-

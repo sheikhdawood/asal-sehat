@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { API_BASE_URL } from "@/lib/api";
 import {
   FileText,
   Clock,
@@ -564,7 +565,7 @@ export function PatientAppView({ initialSection = "home" }: PatientAppViewProps)
                 </div>
 
                 <a
-                  href={`http://127.0.0.1:8000/api/v1/clinical/prescriptions/${rx.rxNo}/pdf`}
+                  href={`${API_BASE_URL}/clinical/prescriptions/${rx.rxNo}/pdf`}
                   target="_blank"
                   rel="noreferrer"
                   className="px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-xl text-xs font-semibold shadow-xs flex items-center gap-1.5 shrink-0"
