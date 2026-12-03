@@ -228,3 +228,51 @@ def test_billing_and_payment():
     assert inv_data["total_amount"] == 650.0
     assert inv_data["payment_status"] == "Paid"
     assert inv_data["payment"]["receipt_number"].startswith("RCP-KHO-")
+
+
+def test_admin_create_users_all_roles():
+    admin_login = client.post("/api/v1/auth/login", json={"phone_number": "9419000000", "password": "Admin@123"})
+    admin_headers = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+
+    db = get_database()
+    clinic = db[Clinic.COLLECTION_NAME].find_one({"registration_code": "KHO"})
+
+    # Non-super-admin cannot create users
+    doc_login = client.post("/api/v1/auth/login", json={"phone_number": "9419011223", "password": "Doctor@123"})
+    forbidden_resp = client.post(
+        "/api/v1/admin/users",
+        json={"phone_number": "9419888000", "password": "Test@123", "full_name": "Nope", "role": "Patient"},
+        headers={"Authorization": f"Bearer {doc_login.json()['access_token']}"}
+    )
+    assert forbidden_resp.status_code == 403
+
+    suffix = random.randint(1000, 9999)
+    cases = [
+        {"phone": f"941911{suffix}", "role": "Super Admin", "clinic_id": None},
+        {"phone": f"941922{suffix}", "role": "Doctor", "clinic_id": clinic["id"]},
+        {"phone": f"941933{suffix}", "role": "Receptionist", "clinic_id": clinic["id"]},
+        {"phone": f"941944{suffix}", "role": "Patient", "clinic_id": None},
+    ]
+
+    for c in cases:
+        payload = {
+            "phone_number": c["phone"],
+            "password": "Password@123",
+            "full_name": f"Test {c['role']}",
+            "role": c["role"],
+        }
+        if c["clinic_id"]:
+            payload["clinic_id"] = c["clinic_id"]
+
+        resp = client.post("/api/v1/admin/users", json=payload, headers=admin_headers)
+        assert resp.status_code == 201
+        assert resp.json()["role"] == c["role"]
+
+        # Created user can log in immediately
+        login_resp = client.post("/api/v1/auth/login", json={"phone_number": c["phone"], "password": "Password@123"})
+        assert login_resp.status_code == 200
+        assert c["role"] in login_resp.json()["roles"]
+
+    list_resp = client.get("/api/v1/admin/users", headers=admin_headers)
+    assert list_resp.status_code == 200
+    assert len(list_resp.json()) >= 10
