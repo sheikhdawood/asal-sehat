@@ -1,78 +1,67 @@
-import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, Integer, Text, Table
-from sqlalchemy.orm import relationship
-from app.database import Base
+from typing import ClassVar, Optional
+from pydantic import Field
 
-class User(Base):
-    __tablename__ = "users"
+from app.database import utc_now
+from app.models.base import MongoDocument
 
-    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    email = Column(String(255), unique=True, index=True, nullable=True)
-    phone_number = Column(String(20), unique=True, index=True, nullable=False)
-    hashed_password = Column(String(255), nullable=False)
-    full_name = Column(String(255), nullable=False)
-    is_active = Column(Boolean, default=True, nullable=False)
-    is_verified = Column(Boolean, default=False, nullable=False)
-    user_type = Column(String(50), nullable=False) # 'platform_admin', 'clinic_staff', 'doctor', 'patient', 'lab_staff'
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
-    # Relationships
-    roles = relationship("UserRole", back_populates="user", cascade="all, delete-orphan")
-    sessions = relationship("UserSession", back_populates="user", cascade="all, delete-orphan")
-    refresh_tokens = relationship("RefreshToken", back_populates="user", cascade="all, delete-orphan")
-    clinic_staff_profile = relationship("ClinicStaff", back_populates="user", uselist=False)
-    doctor_profile = relationship("Doctor", back_populates="user", uselist=False)
-    patient_identity = relationship("PatientIdentity", back_populates="user", uselist=False)
+class User(MongoDocument):
+    COLLECTION_NAME: ClassVar[str] = "users"
 
-class Role(Base):
-    __tablename__ = "roles"
+    email: Optional[str] = None
+    phone_number: str
+    hashed_password: str
+    full_name: str
+    is_active: bool = True
+    is_verified: bool = False
+    user_type: str  # 'platform_admin', 'clinic_staff', 'doctor', 'patient', 'lab_staff'
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
-    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    name = Column(String(100), unique=True, index=True, nullable=False)
-    display_name = Column(String(150), nullable=False)
-    description = Column(Text, nullable=True)
-    scope = Column(String(50), default="clinic", nullable=False) # 'platform', 'clinic', 'patient', 'lab'
-    permissions = Column(Text, nullable=False, default="") # Comma-separated or JSON list of permission keys
+    def to_mongo(self, exclude_none: bool = False):
+        data = super().to_mongo(exclude_none=exclude_none)
+        # Omit null email so MongoDB sparse unique index on email permits multiple phone-only users
+        if data.get("email") is None:
+            data.pop("email", None)
+        return data
 
-    user_roles = relationship("UserRole", back_populates="role")
 
-class UserRole(Base):
-    __tablename__ = "user_roles"
+class Role(MongoDocument):
+    COLLECTION_NAME: ClassVar[str] = "roles"
 
-    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    role_id = Column(String(36), ForeignKey("roles.id", ondelete="CASCADE"), nullable=False)
-    clinic_id = Column(String(36), ForeignKey("clinics.id", ondelete="CASCADE"), nullable=True) # Tenant context
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    name: str
+    display_name: str
+    description: Optional[str] = None
+    scope: str = "clinic"  # 'platform', 'clinic', 'patient', 'lab'
+    permissions: str = ""  # Comma-separated permission keys
 
-    user = relationship("User", back_populates="roles")
-    role = relationship("Role", back_populates="user_roles")
-    clinic = relationship("Clinic")
 
-class UserSession(Base):
-    __tablename__ = "user_sessions"
+class UserRole(MongoDocument):
+    COLLECTION_NAME: ClassVar[str] = "user_roles"
 
-    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    ip_address = Column(String(45), nullable=True)
-    user_agent = Column(Text, nullable=True)
-    is_active = Column(Boolean, default=True, nullable=False)
-    expires_at = Column(DateTime, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    user_id: str
+    role_id: str
+    clinic_id: Optional[str] = None
+    created_at: datetime = Field(default_factory=utc_now)
 
-    user = relationship("User", back_populates="sessions")
 
-class RefreshToken(Base):
-    __tablename__ = "refresh_tokens"
+class UserSession(MongoDocument):
+    COLLECTION_NAME: ClassVar[str] = "user_sessions"
 
-    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    token_hash = Column(String(255), unique=True, index=True, nullable=False)
-    revoked = Column(Boolean, default=False, nullable=False)
-    expires_at = Column(DateTime, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    user_id: str
+    ip_address: Optional[str] = None
+    user_agent: Optional[str] = None
+    is_active: bool = True
+    expires_at: datetime
+    created_at: datetime = Field(default_factory=utc_now)
 
-    user = relationship("User", back_populates="refresh_tokens")
 
+class RefreshToken(MongoDocument):
+    COLLECTION_NAME: ClassVar[str] = "refresh_tokens"
+
+    user_id: str
+    token_hash: str
+    revoked: bool = False
+    expires_at: datetime
+    created_at: datetime = Field(default_factory=utc_now)

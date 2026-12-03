@@ -1,19 +1,28 @@
-import pytest
+import os
+import random
+
+# Default to in-memory mongomock for isolated, fast unit/integration tests
+os.environ.setdefault("MONGODB_URI", "mongomock://localhost/asalsehat_test")
+os.environ.setdefault("MONGODB_DB_NAME", "asalsehat_test")
+
 from fastapi.testclient import TestClient
 from app.main import app
-from app.database import SessionLocal
+from app.database import get_database
+from app.seed_data import seed_database
 from app.models import (
-    User, Role, UserRole, Clinic, PatientIdentity, PatientClinicProfile,
-    Appointment, Prescription, Invoice, PatientConsent, RecordAccessLog
+    Clinic, PatientIdentity, PatientClinicProfile, Prescription
 )
 
+seed_database()
 client = TestClient(app)
+
 
 def test_health_check():
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "healthy"
     assert "ASAL SEHAT" in response.json()["system"]
+
 
 def test_login_and_auth():
     # Test Clinic Doctor Login
@@ -34,10 +43,10 @@ def test_login_and_auth():
     assert admin_resp.status_code == 200
     assert "Super Admin" in admin_resp.json()["roles"]
 
+
 def test_patient_registration_workflow():
-    import random
     test_phone = f"9419{random.randint(100000, 999999)}"
-    
+
     # Receptionist logs in
     rec_login = client.post("/api/v1/auth/login", json={
         "phone_number": "9419022334",
@@ -74,13 +83,10 @@ def test_patient_registration_workflow():
     assert reg_data["clinic_patient_id"].startswith("KHO-")
     assert reg_data["sms_status"] == "DELIVERED"
 
-    patient_identity_id = reg_data["patient_identity_id"]
-
     # Step 3: Register same patient at Clinic B (Dalview Medical Care)
-    db = SessionLocal()
-    clinic_b = db.query(Clinic).filter(Clinic.registration_code == "DMC").first()
-    clinic_b_id = clinic_b.id
-    db.close()
+    db = get_database()
+    clinic_b = db[Clinic.COLLECTION_NAME].find_one({"registration_code": "DMC"})
+    clinic_b_id = clinic_b["id"]
 
     # Clinic B Doctor login (authorized in Clinic B)
     doc_b_login = client.post("/api/v1/auth/login", json={
@@ -106,6 +112,7 @@ def test_patient_registration_workflow():
     assert reg_b.json()["clinic_patient_id"].startswith("DMC-")
     assert reg_b.json()["global_patient_id"] == reg_data["global_patient_id"]
 
+
 def test_cross_clinic_privacy_and_consent_flow():
     """
     Mandatory Acceptance Scenario:
@@ -117,12 +124,10 @@ def test_cross_clinic_privacy_and_consent_flow():
     6. Patient revokes consent.
     7. Future access is immediately blocked.
     """
-    db = SessionLocal()
-    clinic_a = db.query(Clinic).filter(Clinic.registration_code == "KHO").first()
-    clinic_b = db.query(Clinic).filter(Clinic.registration_code == "DMC").first()
-    patient = db.query(PatientIdentity).filter(PatientIdentity.phone_number == "9419099887").first()
-    doctor1 = db.query(User).filter(User.phone_number == "9419011223").first()
-    db.close()
+    db = get_database()
+    clinic_a = db[Clinic.COLLECTION_NAME].find_one({"registration_code": "KHO"})
+    clinic_b = db[Clinic.COLLECTION_NAME].find_one({"registration_code": "DMC"})
+    patient = db[PatientIdentity.COLLECTION_NAME].find_one({"phone_number": "9419099887"})
 
     # Doctor 1 token (Clinic A)
     doc_login = client.post("/api/v1/auth/login", json={"phone_number": "9419011223", "password": "Doctor@123"})
@@ -133,23 +138,22 @@ def test_cross_clinic_privacy_and_consent_flow():
     doc2_token = doc2_login.json()["access_token"]
 
     # Step 1: Clinic A views records (Allowed)
-    headers_a = {"Authorization": f"Bearer {doc_token}", "x-clinic-id": clinic_a.id}
-    rec_a = client.get(f"/api/v1/clinical/patient/{patient.id}/records", headers=headers_a)
+    headers_a = {"Authorization": f"Bearer {doc_token}", "x-clinic-id": clinic_a["id"]}
+    rec_a = client.get(f"/api/v1/clinical/patient/{patient['id']}/records", headers=headers_a)
     assert rec_a.status_code == 200
     assert len(rec_a.json()) >= 1
 
-    # Step 2: Clinic B attempts to view patient's records directly (Only returns Clinic B records, nothing from Clinic A)
-    headers_b = {"Authorization": f"Bearer {doc2_token}", "x-clinic-id": clinic_b.id}
-    rec_b = client.get(f"/api/v1/clinical/patient/{patient.id}/records", headers=headers_b)
+    # Step 2: Clinic B attempts to view patient's records directly
+    headers_b = {"Authorization": f"Bearer {doc2_token}", "x-clinic-id": clinic_b["id"]}
+    rec_b = client.get(f"/api/v1/clinical/patient/{patient['id']}/records", headers=headers_b)
     assert rec_b.status_code == 200
-    # No Clinic A records leak into Clinic B!
     for r in rec_b.json():
-        assert r["clinic_name"] != clinic_a.name
+        assert r["clinic_name"] != clinic_a["name"]
 
     # Step 3: Clinic B initiates a Cross-Clinic Consent Request
     consent_req_payload = {
-        "patient_identity_id": patient.id,
-        "source_clinic_id": clinic_a.id,
+        "patient_identity_id": patient["id"],
+        "source_clinic_id": clinic_a["id"],
         "purpose_of_access": "Second opinion for persistent hypertension",
         "scope_type": "all_records",
         "expires_in_days": 30
@@ -184,17 +188,17 @@ def test_cross_clinic_privacy_and_consent_flow():
     assert blocked_resp.status_code == 403
     assert "revoked" in blocked_resp.json()["detail"].lower()
 
-def test_prescription_pdf_generation():
-    db = SessionLocal()
-    rx = db.query(Prescription).first()
-    rx_id = rx.id
-    db.close()
 
-    # Fetch PDF endpoint
+def test_prescription_pdf_generation():
+    db = get_database()
+    rx = db[Prescription.COLLECTION_NAME].find_one()
+    rx_id = rx["id"]
+
     pdf_resp = client.get(f"/api/v1/clinical/prescriptions/{rx_id}/pdf")
     assert pdf_resp.status_code == 200
     assert pdf_resp.headers["content-type"] == "application/pdf"
-    assert pdf_resp.content.startswith(b"%PDF") # Valid PDF magic bytes!
+    assert pdf_resp.content.startswith(b"%PDF")
+
 
 def test_billing_and_payment():
     rec_login = client.post("/api/v1/auth/login", json={"phone_number": "9419022334", "password": "Staff@123"})
@@ -203,14 +207,12 @@ def test_billing_and_payment():
 
     headers = {"Authorization": f"Bearer {rec_token}", "x-clinic-id": clinic_id}
 
-    db = SessionLocal()
-    prof = db.query(PatientClinicProfile).filter(PatientClinicProfile.clinic_id == clinic_id).first()
-    db.close()
+    db = get_database()
+    prof = db[PatientClinicProfile.COLLECTION_NAME].find_one({"clinic_id": clinic_id})
 
-    # Create Invoice
     inv_payload = {
-        "patient_identity_id": prof.patient_identity_id,
-        "clinic_profile_id": prof.id,
+        "patient_identity_id": prof["patient_identity_id"],
+        "clinic_profile_id": prof["id"],
         "items": [
             {"item_type": "Consultation", "description": "General Follow-up", "unit_price": 500.0, "quantity": 1, "discount_amount": 50.0, "tax_rate_percent": 0.0},
             {"item_type": "Procedure", "description": "Wound Dressing", "unit_price": 200.0, "quantity": 1, "discount_amount": 0.0, "tax_rate_percent": 0.0}
@@ -223,6 +225,6 @@ def test_billing_and_payment():
     assert inv_resp.status_code == 200
     inv_data = inv_resp.json()
     assert inv_data["success"] is True
-    assert inv_data["total_amount"] == 650.0 # (500-50) + 200 = 650
+    assert inv_data["total_amount"] == 650.0
     assert inv_data["payment_status"] == "Paid"
     assert inv_data["payment"]["receipt_number"].startswith("RCP-KHO-")

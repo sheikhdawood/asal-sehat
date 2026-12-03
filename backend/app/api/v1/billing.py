@@ -1,11 +1,11 @@
-from datetime import datetime, date
-from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session
-from sqlalchemy import func
+from datetime import date
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pymongo import DESCENDING, ReturnDocument
+from pymongo.database import Database
 
-from app.database import get_db
-from app.models.billing import Invoice, InvoiceItem, Payment, Refund, TaxConfiguration
+from app.database import get_db, utc_now
+from app.models.billing import Invoice, InvoiceItem, Payment
 from app.models.clinic import Clinic, ClinicSettings
 from app.models.patient import PatientIdentity, PatientClinicProfile
 from app.models.appointment import Appointment
@@ -15,56 +15,82 @@ from app.api.deps import get_current_user, get_tenant_clinic
 
 router = APIRouter(prefix="/billing", tags=["Billing & Invoices"])
 
+
+def _next_receipt_number(db: Database, clinic: Clinic, year_str: str) -> str:
+    clinic_inv_ids = [
+        inv["id"]
+        for inv in db[Invoice.COLLECTION_NAME].find({"clinic_id": clinic.id}, {"id": 1})
+    ]
+    rcp_count = (
+        db[Payment.COLLECTION_NAME].count_documents({"invoice_id": {"$in": clinic_inv_ids}}) + 1
+        if clinic_inv_ids
+        else 1
+    )
+    return f"RCP-{clinic.registration_code}-{year_str}-{rcp_count:05d}"
+
+
 @router.get("/invoices")
 def list_invoices(
     status_filter: Optional[str] = Query(None),
     current_clinic: Clinic = Depends(get_tenant_clinic),
-    db: Session = Depends(get_db)
+    db: Database = Depends(get_db)
 ):
-    q = db.query(Invoice).filter(Invoice.clinic_id == current_clinic.id)
+    q_filter: dict = {"clinic_id": current_clinic.id}
     if status_filter:
-        q = q.filter(Invoice.payment_status == status_filter)
+        q_filter["payment_status"] = status_filter
 
-    invoices = q.order_by(Invoice.created_at.desc()).limit(100).all()
+    invoices = list(
+        db[Invoice.COLLECTION_NAME]
+        .find(q_filter)
+        .sort([("created_at", DESCENDING)])
+        .limit(100)
+    )
+
+    ident_ids = list({inv["patient_identity_id"] for inv in invoices})
+    prof_ids = list({inv["clinic_profile_id"] for inv in invoices})
+    idents_by_id = {i["id"]: i for i in db[PatientIdentity.COLLECTION_NAME].find({"id": {"$in": ident_ids}})} if ident_ids else {}
+    profs_by_id = {p["id"]: p for p in db[PatientClinicProfile.COLLECTION_NAME].find({"id": {"$in": prof_ids}})} if prof_ids else {}
 
     results = []
     for inv in invoices:
-        patient = db.query(PatientIdentity).filter(PatientIdentity.id == inv.patient_identity_id).first()
-        clinic_prof = db.query(PatientClinicProfile).filter(PatientClinicProfile.id == inv.clinic_profile_id).first()
+        patient = idents_by_id.get(inv["patient_identity_id"])
+        clinic_prof = profs_by_id.get(inv["clinic_profile_id"])
         results.append({
-            "id": inv.id,
-            "invoice_number": inv.invoice_number,
-            "patient_name": patient.full_name if patient else "N/A",
-            "clinic_patient_id": clinic_prof.clinic_patient_id if clinic_prof else "N/A",
-            "total_amount": float(inv.total_amount),
-            "paid_amount": float(inv.paid_amount),
-            "balance_amount": float(inv.balance_amount),
-            "payment_status": inv.payment_status,
-            "created_at": inv.created_at.strftime("%Y-%m-%d %I:%M %p")
+            "id": inv["id"],
+            "invoice_number": inv["invoice_number"],
+            "patient_name": patient["full_name"] if patient else "N/A",
+            "clinic_patient_id": clinic_prof["clinic_patient_id"] if clinic_prof else "N/A",
+            "total_amount": float(inv["total_amount"]),
+            "paid_amount": float(inv["paid_amount"]),
+            "balance_amount": float(inv["balance_amount"]),
+            "payment_status": inv["payment_status"],
+            "created_at": inv["created_at"].strftime("%Y-%m-%d %I:%M %p")
         })
 
     return results
+
 
 @router.post("/invoices")
 def create_invoice(
     request: InvoiceCreateRequest,
     current_clinic: Clinic = Depends(get_tenant_clinic),
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Database = Depends(get_db)
 ):
-    """
-    Creates sequential, clinic-specific invoice, calculates subtotal, taxes, discounts,
-    and optionally records instant payment collection.
-    """
-    settings = db.query(ClinicSettings).filter(ClinicSettings.clinic_id == current_clinic.id).first()
-    counter = (settings.current_invoice_counter + 1) if settings else (db.query(Invoice).filter(Invoice.clinic_id == current_clinic.id).count() + 101)
-    if settings:
-        settings.current_invoice_counter = counter
+    updated_settings = db[ClinicSettings.COLLECTION_NAME].find_one_and_update(
+        {"clinic_id": current_clinic.id},
+        {"$inc": {"current_invoice_counter": 1}},
+        return_document=ReturnDocument.AFTER
+    )
+    counter = (
+        updated_settings["current_invoice_counter"]
+        if updated_settings
+        else db[Invoice.COLLECTION_NAME].count_documents({"clinic_id": current_clinic.id}) + 101
+    )
 
     year_str = date.today().strftime("%Y")
     invoice_number = f"{current_clinic.registration_code}/{year_str}/{counter:06d}"
 
-    # Calculate item totals
     subtotal = 0.0
     total_tax = 0.0
     total_discount = 0.0
@@ -109,43 +135,32 @@ def create_invoice(
         payment_status="Unpaid",
         notes=request.notes
     )
-    db.add(invoice)
-    db.flush()
 
-    for it_dict in items_to_create:
-        inv_item = InvoiceItem(
-            invoice_id=invoice.id,
-            **it_dict
-        )
-        db.add(inv_item)
-
-    # If receptionist chose to record immediate payment
     payment_record = None
     if request.auto_record_payment and total_amount > 0:
-        rcp_count = db.query(Payment).join(Invoice).filter(Invoice.clinic_id == current_clinic.id).count() + 1
-        rcp_number = f"RCP-{current_clinic.registration_code}-{year_str}-{rcp_count:05d}"
-
+        rcp_number = _next_receipt_number(db, current_clinic, year_str)
         payment = Payment(
             receipt_number=rcp_number,
             invoice_id=invoice.id,
+            clinic_id=current_clinic.id,
             amount=total_amount,
             payment_method=request.payment_method or "Cash",
             transaction_reference=request.transaction_reference,
             collected_by_user_id=current_user.id,
             notes="Collected at billing counter",
-            payment_date=datetime.utcnow()
+            payment_date=utc_now()
         )
-        db.add(payment)
-        
+        db[Payment.COLLECTION_NAME].insert_one(payment.to_mongo())
+
         invoice.paid_amount = total_amount
         invoice.balance_amount = 0.0
         invoice.payment_status = "Paid"
 
-        # Update appointment payment status if linked
         if request.appointment_id:
-            apt = db.query(Appointment).filter(Appointment.id == request.appointment_id).first()
-            if apt:
-                apt.is_paid = True
+            db[Appointment.COLLECTION_NAME].update_one(
+                {"id": request.appointment_id},
+                {"$set": {"is_paid": True, "updated_at": utc_now()}}
+            )
 
         payment_record = {
             "receipt_number": rcp_number,
@@ -153,12 +168,18 @@ def create_invoice(
             "method": request.payment_method
         }
 
-    # Update patient clinic profile outstanding balance
-    clinic_prof = db.query(PatientClinicProfile).filter(PatientClinicProfile.id == request.clinic_profile_id).first()
-    if clinic_prof:
-        clinic_prof.outstanding_balance = int(invoice.balance_amount)
+    db[Invoice.COLLECTION_NAME].insert_one(invoice.to_mongo())
 
-    db.commit()
+    if items_to_create:
+        db[InvoiceItem.COLLECTION_NAME].insert_many([
+            InvoiceItem(invoice_id=invoice.id, **it_dict).to_mongo()
+            for it_dict in items_to_create
+        ])
+
+    db[PatientClinicProfile.COLLECTION_NAME].update_one(
+        {"id": request.clinic_profile_id},
+        {"$set": {"outstanding_balance": int(invoice.balance_amount)}}
+    )
 
     return {
         "success": True,
@@ -172,129 +193,139 @@ def create_invoice(
         "payment": payment_record
     }
 
+
 @router.post("/invoices/{invoice_id}/payments")
 def record_payment(
     invoice_id: str,
     request: PaymentRecordRequest,
     current_clinic: Clinic = Depends(get_tenant_clinic),
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Database = Depends(get_db)
 ):
-    inv = db.query(Invoice).filter(
-        Invoice.id == invoice_id,
-        Invoice.clinic_id == current_clinic.id
-    ).first()
+    inv = db[Invoice.COLLECTION_NAME].find_one({
+        "id": invoice_id,
+        "clinic_id": current_clinic.id
+    })
 
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    if inv.balance_amount <= 0:
+    if float(inv["balance_amount"]) <= 0:
         raise HTTPException(status_code=400, detail="Invoice is already fully paid")
 
-    pay_amount = min(float(inv.balance_amount), request.amount)
-    
+    pay_amount = min(float(inv["balance_amount"]), request.amount)
     year_str = date.today().strftime("%Y")
-    rcp_count = db.query(Payment).join(Invoice).filter(Invoice.clinic_id == current_clinic.id).count() + 1
-    rcp_number = f"RCP-{current_clinic.registration_code}-{year_str}-{rcp_count:05d}"
+    rcp_number = _next_receipt_number(db, current_clinic, year_str)
 
     payment = Payment(
         receipt_number=rcp_number,
-        invoice_id=inv.id,
+        invoice_id=inv["id"],
+        clinic_id=current_clinic.id,
         amount=pay_amount,
         payment_method=request.payment_method,
         transaction_reference=request.transaction_reference,
         collected_by_user_id=current_user.id,
         notes=request.notes,
-        payment_date=datetime.utcnow()
+        payment_date=utc_now()
     )
-    db.add(payment)
+    db[Payment.COLLECTION_NAME].insert_one(payment.to_mongo())
 
-    inv.paid_amount = float(inv.paid_amount) + pay_amount
-    inv.balance_amount = float(inv.total_amount) - float(inv.paid_amount)
+    new_paid = float(inv["paid_amount"]) + pay_amount
+    new_balance = float(inv["total_amount"]) - new_paid
+    new_status = "Paid" if new_balance <= 0 else "Partially Paid"
 
-    if inv.balance_amount <= 0:
-        inv.payment_status = "Paid"
-        if inv.appointment:
-            inv.appointment.is_paid = True
-    else:
-        inv.payment_status = "Partially Paid"
+    db[Invoice.COLLECTION_NAME].update_one(
+        {"id": inv["id"]},
+        {"$set": {
+            "paid_amount": new_paid,
+            "balance_amount": new_balance,
+            "payment_status": new_status,
+            "updated_at": utc_now()
+        }}
+    )
 
-    # Update profile balance
-    clinic_prof = db.query(PatientClinicProfile).filter(PatientClinicProfile.id == inv.clinic_profile_id).first()
-    if clinic_prof:
-        clinic_prof.outstanding_balance = int(inv.balance_amount)
+    if new_balance <= 0 and inv.get("appointment_id"):
+        db[Appointment.COLLECTION_NAME].update_one(
+            {"id": inv["appointment_id"]},
+            {"$set": {"is_paid": True, "updated_at": utc_now()}}
+        )
 
-    db.commit()
+    db[PatientClinicProfile.COLLECTION_NAME].update_one(
+        {"id": inv["clinic_profile_id"]},
+        {"$set": {"outstanding_balance": int(new_balance)}}
+    )
 
     return {
         "success": True,
         "receipt_number": rcp_number,
         "paid_amount": pay_amount,
-        "remaining_balance": float(inv.balance_amount),
-        "payment_status": inv.payment_status
+        "remaining_balance": float(new_balance),
+        "payment_status": new_status
     }
+
 
 @router.get("/invoices/{invoice_id}")
 def get_invoice_detail(
     invoice_id: str,
     current_clinic: Clinic = Depends(get_tenant_clinic),
-    db: Session = Depends(get_db)
+    db: Database = Depends(get_db)
 ):
-    inv = db.query(Invoice).filter(
-        Invoice.id == invoice_id,
-        Invoice.clinic_id == current_clinic.id
-    ).first()
+    inv = db[Invoice.COLLECTION_NAME].find_one({
+        "id": invoice_id,
+        "clinic_id": current_clinic.id
+    })
 
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    patient = db.query(PatientIdentity).filter(PatientIdentity.id == inv.patient_identity_id).first()
-    clinic_prof = db.query(PatientClinicProfile).filter(PatientClinicProfile.id == inv.clinic_profile_id).first()
+    patient = db[PatientIdentity.COLLECTION_NAME].find_one({"id": inv["patient_identity_id"]})
+    clinic_prof = db[PatientClinicProfile.COLLECTION_NAME].find_one({"id": inv["clinic_profile_id"]})
 
+    inv_items = list(db[InvoiceItem.COLLECTION_NAME].find({"invoice_id": inv["id"]}))
     items = [
         {
-            "id": it.id,
-            "item_type": it.item_type,
-            "description": it.description,
-            "unit_price": float(it.unit_price),
-            "quantity": it.quantity,
-            "discount_amount": float(it.discount_amount),
-            "tax_rate_percent": it.tax_rate_percent,
-            "total_price": float(it.total_price)
+            "id": it["id"],
+            "item_type": it["item_type"],
+            "description": it["description"],
+            "unit_price": float(it["unit_price"]),
+            "quantity": it["quantity"],
+            "discount_amount": float(it["discount_amount"]),
+            "tax_rate_percent": it["tax_rate_percent"],
+            "total_price": float(it["total_price"])
         }
-        for it in inv.items
+        for it in inv_items
     ]
 
+    inv_payments = list(db[Payment.COLLECTION_NAME].find({"invoice_id": inv["id"]}))
     payments = [
         {
-            "id": p.id,
-            "receipt_number": p.receipt_number,
-            "amount": float(p.amount),
-            "payment_method": p.payment_method,
-            "transaction_reference": p.transaction_reference,
-            "date": p.payment_date.strftime("%Y-%m-%d %I:%M %p")
+            "id": p["id"],
+            "receipt_number": p["receipt_number"],
+            "amount": float(p["amount"]),
+            "payment_method": p["payment_method"],
+            "transaction_reference": p.get("transaction_reference"),
+            "date": p["payment_date"].strftime("%Y-%m-%d %I:%M %p")
         }
-        for p in inv.payments
+        for p in inv_payments
     ]
 
     return {
-        "id": inv.id,
-        "invoice_number": inv.invoice_number,
+        "id": inv["id"],
+        "invoice_number": inv["invoice_number"],
         "clinic_name": current_clinic.name,
         "clinic_address": current_clinic.address,
         "clinic_phone": current_clinic.phone_number,
-        "patient_name": patient.full_name if patient else "N/A",
-        "patient_phone": patient.phone_number if patient else "N/A",
-        "clinic_patient_id": clinic_prof.clinic_patient_id if clinic_prof else "N/A",
-        "subtotal": float(inv.subtotal),
-        "discount_amount": float(inv.discount_amount),
-        "tax_amount": float(inv.tax_amount),
-        "total_amount": float(inv.total_amount),
-        "paid_amount": float(inv.paid_amount),
-        "balance_amount": float(inv.balance_amount),
-        "payment_status": inv.payment_status,
-        "created_at": inv.created_at.strftime("%d %b %Y, %I:%M %p"),
+        "patient_name": patient["full_name"] if patient else "N/A",
+        "patient_phone": patient["phone_number"] if patient else "N/A",
+        "clinic_patient_id": clinic_prof["clinic_patient_id"] if clinic_prof else "N/A",
+        "subtotal": float(inv["subtotal"]),
+        "discount_amount": float(inv["discount_amount"]),
+        "tax_amount": float(inv["tax_amount"]),
+        "total_amount": float(inv["total_amount"]),
+        "paid_amount": float(inv["paid_amount"]),
+        "balance_amount": float(inv["balance_amount"]),
+        "payment_status": inv["payment_status"],
+        "created_at": inv["created_at"].strftime("%d %b %Y, %I:%M %p"),
         "items": items,
         "payments": payments
     }
-

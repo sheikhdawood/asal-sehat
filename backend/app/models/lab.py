@@ -1,74 +1,63 @@
-import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, Integer, Text, Numeric
-from sqlalchemy.orm import relationship
-from app.database import Base
+from typing import ClassVar, Optional
+from pydantic import Field
 
-class Laboratory(Base):
-    __tablename__ = "laboratories"
+from app.database import utc_now
+from app.models.base import MongoDocument
 
-    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    name = Column(String(255), nullable=False) # e.g. "Valley PathLabs & Imaging"
-    code = Column(String(50), unique=True, index=True, nullable=False) # e.g. "LAB-VPL-SXR"
-    address = Column(Text, nullable=False) # "Rajbagh, Srinagar, Kashmir"
-    phone_number = Column(String(20), nullable=False)
-    email = Column(String(255), nullable=True)
-    license_number = Column(String(100), nullable=False)
-    is_verified = Column(Boolean, default=True, nullable=False)
-    integration_mode = Column(String(50), default="MANUAL_FALLBACK", nullable=False) # 'REST_API', 'HL7_FHIR', 'MANUAL_FALLBACK'
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
-    tests = relationship("LaboratoryTest", back_populates="laboratory", cascade="all, delete-orphan")
-    orders = relationship("LaboratoryOrder", back_populates="laboratory")
+class Laboratory(MongoDocument):
+    COLLECTION_NAME: ClassVar[str] = "laboratories"
 
-class LaboratoryTest(Base):
-    __tablename__ = "laboratory_tests"
+    name: str
+    code: str
+    address: str
+    phone_number: str
+    email: Optional[str] = None
+    license_number: str
+    is_verified: bool = True
+    integration_mode: str = "MANUAL_FALLBACK"
+    created_at: datetime = Field(default_factory=utc_now)
 
-    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    laboratory_id = Column(String(36), ForeignKey("laboratories.id", ondelete="CASCADE"), nullable=False)
-    test_code = Column(String(50), index=True, nullable=False) # e.g. "LIPID-PROF", "HBA1C", "CBC"
-    test_name = Column(String(255), nullable=False) # "Comprehensive Lipid Profile"
-    category = Column(String(100), default="Pathology", nullable=False) # 'Pathology', 'Biochemistry', 'Microbiology', 'Radiology'
-    sample_type = Column(String(100), default="Blood (Serum)", nullable=False)
-    turnaround_hours = Column(Integer, default=24, nullable=False)
-    price = Column(Numeric(10, 2), nullable=False)
-    is_active = Column(Boolean, default=True, nullable=False)
 
-    laboratory = relationship("Laboratory", back_populates="tests")
+class LaboratoryTest(MongoDocument):
+    COLLECTION_NAME: ClassVar[str] = "laboratory_tests"
 
-class LaboratoryOrder(Base):
-    __tablename__ = "laboratory_orders"
+    laboratory_id: str
+    test_code: str
+    test_name: str
+    category: str = "Pathology"
+    sample_type: str = "Blood (Serum)"
+    turnaround_hours: int = 24
+    price: float
+    is_active: bool = True
 
-    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    order_number = Column(String(50), unique=True, index=True, nullable=False) # e.g. "LBO-202611-0010"
-    clinic_id = Column(String(36), ForeignKey("clinics.id", ondelete="CASCADE"), nullable=False)
-    doctor_id = Column(String(36), ForeignKey("doctors.id", ondelete="SET NULL"), nullable=True)
-    patient_identity_id = Column(String(36), ForeignKey("patient_identities.id", ondelete="CASCADE"), index=True, nullable=False)
-    laboratory_id = Column(String(36), ForeignKey("laboratories.id", ondelete="CASCADE"), nullable=False)
-    
-    test_names = Column(Text, nullable=False) # Comma-separated or JSON list
-    clinical_notes = Column(Text, nullable=True)
-    status = Column(String(50), default="Ordered", index=True, nullable=False) # 'Ordered', 'Sample Collected', 'Processing', 'Report Ready', 'Cancelled'
-    total_amount = Column(Numeric(10, 2), default=0.0, nullable=False)
-    ordered_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
-    laboratory = relationship("Laboratory", back_populates="orders")
-    reports = relationship("LabReport", back_populates="order", cascade="all, delete-orphan")
-    clinic = relationship("Clinic")
+class LaboratoryOrder(MongoDocument):
+    COLLECTION_NAME: ClassVar[str] = "laboratory_orders"
 
-class LabReport(Base):
-    __tablename__ = "lab_reports"
+    order_number: str
+    clinic_id: str
+    doctor_id: Optional[str] = None
+    patient_identity_id: str
+    laboratory_id: str
 
-    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    order_id = Column(String(36), ForeignKey("laboratory_orders.id", ondelete="CASCADE"), nullable=False)
-    patient_identity_id = Column(String(36), ForeignKey("patient_identities.id", ondelete="CASCADE"), index=True, nullable=False)
-    report_title = Column(String(255), nullable=False)
-    result_summary = Column(Text, nullable=False)
-    is_abnormal = Column(Boolean, default=False, nullable=False)
-    document_url = Column(String(500), nullable=True)
-    released_by = Column(String(150), default="Pathologist", nullable=False)
-    released_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    test_names: str
+    clinical_notes: Optional[str] = None
+    status: str = "Ordered"
+    total_amount: float = 0.0
+    ordered_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
-    order = relationship("LaboratoryOrder", back_populates="reports")
 
+class LabReport(MongoDocument):
+    COLLECTION_NAME: ClassVar[str] = "lab_reports"
+
+    order_id: str
+    patient_identity_id: str
+    report_title: str
+    result_summary: str
+    is_abnormal: bool = False
+    document_url: Optional[str] = None
+    released_by: str = "Pathologist"
+    released_at: datetime = Field(default_factory=utc_now)
